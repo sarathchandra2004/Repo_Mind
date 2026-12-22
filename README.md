@@ -2,12 +2,15 @@
 
 > Understand any codebase, from its purpose to its deepest logic.
 
-**Status: Phase 1 implemented.** RepoMind can take a public GitHub repository
-URL, validate it, clone it into an isolated workspace, and track that as a
-job through a Postgres-backed API and worker — with a React UI to submit
-URLs and watch job status. Everything past that (semantic understanding,
-the knowledge graph, Q&A, export/import, advanced visualization) is **not
-implemented** and is still planning-stage; see the Scope section below and
+**Status: Phases 1, 2, and 3A implemented.** RepoMind can take a public
+GitHub repository URL, validate it, clone it, run static analysis to build
+a symbol-level graph with structural facts, and generate structurally-
+validated semantic explanations for individual symbols via a configurable
+local/hosted LLM — all tracked through a Postgres-backed API and worker,
+with a React UI to submit URLs and watch job status. Phase 3A is
+**infrastructure only**: it does not yet synthesize file- or repo-level
+understanding, discover subsystems, build a knowledge graph UI, or answer
+questions about a repository. See the Scope section below and
 `docs/DEVELOPMENT_PLAN.md`.
 
 ## What RepoMind Is (end goal)
@@ -20,8 +23,8 @@ down to individual functions, with every claim traceable to source. See
 `docs/PROJECT_VISION.md` for the full problem statement and product
 principles, and `docs/DEVELOPMENT_PLAN.md` for the phased plan toward it.
 
-**Phase 2 (semantic analysis) has not been started and requires explicit
-approval before work begins.**
+**Phase 3B (file/repo-level synthesis, knowledge graph, Q&A) has not been
+started and requires explicit approval before work begins.**
 
 ## What Phase 1 Actually Does
 
@@ -46,6 +49,68 @@ It does **not** parse, analyze, explain, or answer questions about the
 code it clones — it only validates, fetches metadata, clones, and tracks
 job state. That is intentional: Phase 1's scope is the ingestion
 boundary, not understanding.
+
+## What Phase 2 Actually Does
+
+Once a repository reaches `ready`, a static-analysis stage parses every
+Python file with the standard library `ast` module and persists a
+symbol-granularity graph: `nodes` (files/classes/functions/methods/
+tests), `edges` (`calls`, `depends_on`, `tested_by`), and statement-level
+`structural_facts` (`if`/`for`/`while`/`try`/`raise`/... occurrences),
+each tied to the analysis job and repository that produced it. It does
+**not** explain what any symbol means — only what exists and how it's
+structurally connected. That's what Phase 3A begins to address.
+
+## What Phase 3A Actually Does
+
+Phase 3A adds the **infrastructure** for LLM-generated semantic
+explanations of individual symbols — deliberately not yet the full
+semantic-understanding engine (see Strict Scope below).
+
+- A provider-agnostic `LLMProvider` abstraction
+  (`backend/app/services/llm/`) with two implementations: `ollama` (local,
+  zero-cost default) and `claude` (first hosted provider), selected via
+  `REPOMIND_LLM_PROVIDER` — no SDK, no LangChain, no hardcoded
+  credentials (`REPOMIND_ANTHROPIC_API_KEY` is read from the environment
+  only).
+- A structured-output schema (`app/schemas/semantic.py`) where every
+  explanation is a list of **claims** (purpose, responsibility, behavior,
+  input, output, side_effect, edge_case, implementation_logic), each
+  carrying its **own** evidence classification — never one blanket
+  classification for an entire explanation.
+- Exactly four evidence classifications, reused from Phase 2:
+  `documented` (stated in a docstring/comment), `confirmed_by_code`
+  (directly supported by signature/structure), `inferred` (a reasonable
+  reading with no direct statement), `unknown` (insufficient evidence —
+  emitted explicitly rather than omitted).
+- Source-reference validation (`app/services/semantic/validation.py`)
+  that structurally checks every cited file/line-range/symbol against the
+  actual analyzed snapshot for that job and repository, and a separate
+  pre-flight check that a regeneration's commit matches the job's
+  recorded commit. Passing this means a citation is **structurally
+  valid** — it does not mean the cited content actually supports the
+  claim text; that content-level check is not implemented yet.
+- Safe LLM request handling (`app/services/llm/safety.py`): repository
+  content is always treated as untrusted data, delimited and never
+  followed as instructions; secrets are redacted before leaving the
+  process or being logged; prompt-injection phrases are logged (not
+  silently trusted) for observability; prompt size and model output size
+  are both bounded; malformed/non-schema-conforming model output is
+  retried with a corrective message and ultimately rejected, never
+  silently accepted.
+- Best-effort token/cost tracking that is `None` whenever usage or
+  pricing data is unavailable — never fabricated.
+- New Alembic migration `0003_semantic_explanations.py` (migrations
+  `0001`/`0002` untouched) adding `semantic_explanations` and
+  `semantic_explanation_claims`, with a partial unique index enforcing at
+  most one *current* explanation per symbol while preserving regeneration
+  history.
+
+Strict scope — **not** implemented in Phase 3A: generating explanations
+for every symbol automatically, file-level synthesis, subsystem
+discovery, repo-level purpose synthesis, the knowledge graph, repo Q&A,
+or knowledge export/import. Those are Phase 3B+ and require separate
+approval.
 
 ## Architecture
 
@@ -246,8 +311,26 @@ Compose-level `POSTGRES_*`/`REPOMIND_*` values.
   (fail-closed, correct error surfaced to the job record), not a defect.
   Set `REPOMIND_GITHUB_TOKEN` to raise the limit to 5,000/hour for any
   real or sustained usage.
-- **No semantic understanding, knowledge graph, Q&A, or export/import.**
-  Out of scope for this phase by design — see `docs/DEVELOPMENT_PLAN.md`.
+- **No file/repo-level synthesis, subsystem discovery, knowledge graph,
+  Q&A, or export/import.** Phase 3A is semantic *infrastructure* only
+  (per-symbol explanation generation, validation, and persistence); the
+  rest is out of scope until Phase 3B — see `docs/DEVELOPMENT_PLAN.md`.
+- **No symbols have been explained yet by default.** `generate_explanation()`
+  (`backend/app/services/semantic/generation.py`) is a service function
+  callable per-node; it is not yet wired into the ingestion pipeline or
+  exposed via an API route, so nothing calls it automatically today.
+- **Structural reference validation only.** Phase 3A validates the
+  structural integrity of source references, including repository
+  identity, commit SHA, file paths, line ranges, and symbol existence.
+  It does not yet prove that the referenced code semantically supports
+  an AI-generated claim — `confirmed_by_code` is not a guarantee of
+  semantic correctness at this stage. Semantic claim verification is a
+  Phase 3B requirement.
+- **Local LLM required for zero-cost use.** The default provider
+  (`REPOMIND_LLM_PROVIDER=ollama`) expects an Ollama server reachable at
+  `REPOMIND_OLLAMA_BASE_URL`; none is included in `docker-compose.yml`
+  today. Using the `claude` provider requires setting
+  `REPOMIND_ANTHROPIC_API_KEY` and will incur real API cost.
 - **Single-tenant, local/Compose deployment only.** No auth, no
   multi-user isolation, no distributed job queue (one `worker` process,
   polling-based claiming).
@@ -265,7 +348,29 @@ Compose-level `POSTGRES_*`/`REPOMIND_*` values.
 
 ## Tests Executed
 
-- Backend: `pytest` — **67 passed, 1 skipped**, run twice consecutively
+- Backend, Phase 3A: `pytest` — **189 passed, 1 skipped** (full suite,
+  including Phase 1/2), zero regressions. The 56 new deterministic tests
+  use a `MockLLMProvider` fixture (`tests/fixtures/mock_llm.py`, scripted
+  responses/exceptions, no network or paid API) and cover: provider
+  selection/configuration (`test_llm_factory.py`), the shared
+  transport+content-validation retry loop including retry-limit
+  exhaustion and provider-error vs. schema-error distinction
+  (`test_llm_structured.py`), the standalone retry helper
+  (`test_llm_retry.py`), secret redaction and prompt-injection-marker
+  detection (`test_llm_safety.py`), prompt construction and bounding
+  (`test_semantic_prompt.py`), structural source-reference and missing-
+  evidence validation against a real analyzed snapshot
+  (`test_semantic_validation.py`), and full generation/persistence
+  orchestration — valid generation, provider failure, timeout, invalid
+  JSON, missing evidence, invalid/mismatched source references and commit
+  shas, per-claim mixed evidence classifications, regeneration/
+  versioning (including a failed regeneration leaving the prior valid
+  explanation untouched), and token-usage/cost recording including the
+  `None`-when-unknown case (`test_semantic_generation.py`). The new
+  Alembic migration (`0003_semantic_explanations.py`) was verified by
+  actually running `upgrade head` → `downgrade 0002` → `upgrade head`
+  against a live disposable Postgres container, not just reviewed.
+- Backend, Phase 1/2: `pytest` — **67 passed, 1 skipped**, run twice consecutively
   against the same persistent test database to confirm rerun stability.
   Covers: URL validation (valid/invalid/unsupported host/malformed),
   GitHub metadata service (mocked HTTP — success, not found, forbidden,
@@ -329,8 +434,11 @@ Compose-level `POSTGRES_*`/`REPOMIND_*` values.
 
 ## Roadmap
 
-Phase 1 (this README) is done. Phases 2–9 (static analysis, semantic
-understanding, knowledge graph, graph explorer, Q&A, export/import,
-performance hardening, advanced features) are planned but not started,
-and **Phase 2 requires explicit approval before work begins.** Full
-detail in [`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md).
+Phase 1 (ingestion), Phase 2 (static analysis), and Phase 3A (semantic
+infrastructure — provider abstraction, schemas, evidence/source-reference
+validation, persistence; not full semantic understanding) are done.
+File/repo-level synthesis, subsystem discovery, the knowledge graph,
+graph explorer, Q&A, export/import, performance hardening, and advanced
+features (Phase 3B onward) are planned but not started, and **Phase 3B
+requires explicit approval before work begins.** Full detail in
+[`docs/DEVELOPMENT_PLAN.md`](docs/DEVELOPMENT_PLAN.md).

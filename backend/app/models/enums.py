@@ -85,3 +85,34 @@ class StructuralFactType(str, enum.Enum):
     MATCH = "match"
     ASSIGN = "assign"
     CALL = "call"
+
+
+class SemanticValidationStatus(str, enum.Enum):
+    """Outcome of Phase 3A's structural validation of a generated semantic
+    explanation. Not in docs/DATA_MODEL.md; a justified extension for the
+    per-claim evidence/source-reference validation Phase 3A requires.
+    `VALID` means the explanation passed structural checks only — it does
+    NOT mean the semantic content was judged correct.
+    """
+
+    VALID = "valid"
+    REJECTED_SCHEMA = "rejected_schema"
+    REJECTED_EVIDENCE = "rejected_evidence"
+    REJECTED_SOURCE_REFERENCE = "rejected_source_reference"
+    PROVIDER_ERROR = "provider_error"
+
+
+class ClaimCategory(str, enum.Enum):
+    """What aspect of a node a single explanation claim addresses. Each
+    claim carries its own EvidenceClassification; this enum only says
+    which field of the explanation the claim belongs to.
+    """
+
+    PURPOSE = "purpose"
+    RESPONSIBILITY = "responsibility"
+    BEHAVIOR = "behavior"
+    INPUT = "input"
+    OUTPUT = "output"
+    SIDE_EFFECT = "side_effect"
+    EDGE_CASE = "edge_case"
+    IMPLEMENTATION_LOGIC = "implementation_logic"

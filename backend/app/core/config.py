@@ -52,6 +52,29 @@ class Settings(BaseSettings):
 
     git_binary: str = "git"
 
+    # --- LLM provider (Phase 3A) ---
+    llm_provider: str = Field(
+        default="ollama",
+        description="Which LLMProvider implementation to use: 'ollama' or 'claude'.",
+    )
+    llm_model: str = Field(
+        default="llama3.1",
+        description="Model name/identifier passed to the selected provider.",
+    )
+    llm_request_timeout_seconds: float = 60.0
+    llm_max_retries: int = 2
+    llm_max_prompt_chars: int = 24_000
+    llm_max_output_tokens: int = 2_000
+
+    ollama_base_url: str = "http://localhost:11434"
+
+    anthropic_api_base_url: str = "https://api.anthropic.com"
+    anthropic_api_key: str | None = Field(
+        default=None,
+        description="Anthropic API key. Never hardcode a real value; set via env only.",
+    )
+    anthropic_api_version: str = "2023-06-01"
+
 
 @lru_cache
 def get_settings() -> Settings:
