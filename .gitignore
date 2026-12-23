@@ -7,6 +7,11 @@
 .npm-cache/
 .docker-config/
 
+# Default bind-mount target for the optional `ollama` compose service's
+# model weights (overridable via REPOMIND_OLLAMA_MODELS_DIR) — never
+# committed, can be several GB.
+/ollama-models/
+
 # Backend
 backend/.venv/
 backend/__pycache__/
@@ -19,3 +24,6 @@ frontend/dist/
 frontend/*.tsbuildinfo
 
 .session-notes/
+
+# Local database backups (pg_dump output) — never committed.
+backups/

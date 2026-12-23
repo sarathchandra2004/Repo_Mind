@@ -18,6 +18,7 @@ from app.core.logging import configure_logging, get_logger, log_extra
 from app.database import SessionLocal
 from app.models import AnalysisJob, AnalysisJobStatus, Repository
 from app.services import ingestion, workspace
+from app.services.semantic import jobs as semantic_jobs
 
 logger = get_logger(__name__)
 
@@ -96,17 +97,33 @@ def reap_abandoned_jobs(db: Session, settings: Settings) -> int:
 
 
 def run_once(settings: Settings | None = None) -> bool:
-    """Process at most one job. Returns True if a job was claimed and processed."""
+    """Attempts to claim and process one AnalysisJob and one semantic
+    generation job per call — the two queues are independent, so a
+    semantic job waiting behind a slow ingestion (or vice versa) is never
+    starved by only ever checking the other queue first.
+
+    Returns True if either job was claimed and processed.
+    """
     settings = settings or get_settings()
     db = SessionLocal()
     try:
         reap_abandoned_jobs(db, settings)
+        semantic_jobs.reap_abandoned_semantic_jobs(db, settings)
+
+        processed = False
+
         job = claim_next_job(db, settings)
-        if job is None:
-            return False
-        repository = db.get(Repository, job.repository_id)
-        ingestion.process_ingestion_job(db, job, repository, settings)
-        return True
+        if job is not None:
+            repository = db.get(Repository, job.repository_id)
+            ingestion.process_ingestion_job(db, job, repository, settings)
+            processed = True
+
+        generation_job = semantic_jobs.claim_next_semantic_job(db, settings)
+        if generation_job is not None:
+            semantic_jobs.process_semantic_job(db, generation_job, settings)
+            processed = True
+
+        return processed
     finally:
         db.close()
 

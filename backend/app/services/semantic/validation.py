@@ -7,8 +7,13 @@ Checks performed, exactly:
     analysis_job_id/repository_id
   - the referenced line range is valid and falls within that file's
     known line span
-  - the referenced symbol, when given, resolves to a node in the
-    analyzed snapshot
+  - the referenced symbol, when given, resolves either to a node in the
+    analyzed snapshot (functions/classes/methods) or, for the specific
+    node a function-level (Phase 3B) explanation was generated for, to
+    one of that node's `citable_symbols()` (app/services/semantic/
+    citation.py) — its own parameters, parent class, call targets, or
+    imports, i.e. something the model was actually given as a named
+    fact, never an invented or free-form expression
   - every lookup is scoped by (analysis_job_id, repository_id), so
     evidence can never be silently matched against a different
     repository's snapshot
@@ -47,14 +52,29 @@ class SnapshotIndex:
     symbols: frozenset[str]
 
 
-def build_snapshot_index(db: Session, *, analysis_job_id: UUID, repository_id: UUID) -> SnapshotIndex:
+def build_snapshot_index(
+    db: Session,
+    *,
+    analysis_job_id: UUID,
+    repository_id: UUID,
+    supplemental_symbols: frozenset[str] = frozenset(),
+) -> SnapshotIndex:
+    """`supplemental_symbols` extends the symbol vocabulary beyond parsed
+    AST node qualified names — pass `{relative_path}::{symbol}` keys from
+    `citation.citable_symbols()` when validating a function-level
+    (Phase 3B) explanation, so a citation naming the target function's
+    own parameters, call targets, or imports is recognized as legitimate
+    rather than rejected for not being a qualified name. This never
+    widens what's accepted beyond facts the model was actually given —
+    see `citation.py`'s docstring.
+    """
     rows = (
         db.query(Node)
         .filter(Node.analysis_job_id == analysis_job_id, Node.repository_id == repository_id)
         .all()
     )
     file_line_ranges: dict[str, tuple[int, int]] = {}
-    symbols: set[str] = set()
+    symbols: set[str] = set(supplemental_symbols)
     for node in rows:
         relative_path = node.metadata_.get("relative_path")
         if relative_path is None:

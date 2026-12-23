@@ -198,6 +198,100 @@ export interface AnalysisSummary {
   files_with_parse_errors: number;
 }
 
+/** Mirrors backend/app/models/enums.py ClaimCategory. */
+export type ClaimCategory =
+  | "purpose"
+  | "responsibility"
+  | "behavior"
+  | "input"
+  | "output"
+  | "side_effect"
+  | "edge_case"
+  | "implementation_logic"
+  | "condition"
+  | "algorithm"
+  | "error_handling"
+  | "relationship";
+
+export type EvidenceClassification = "documented" | "confirmed_by_code" | "inferred" | "unknown";
+
+/** Mirrors backend/app/models/enums.py VerificationStatus — Phase 3B's
+ * Layer 2 (deterministic) + Layer 3 (LLM evidence review) merged outcome
+ * for one claim. */
+export type VerificationStatus = "unverified" | "auto_validated" | "contradicted" | "stale";
+
+export type SemanticValidationStatus =
+  | "valid"
+  | "rejected_schema"
+  | "rejected_evidence"
+  | "rejected_source_reference"
+  | "provider_error";
+
+/** Mirrors backend/app/models/enums.py SemanticGenerationJobStatus. */
+export type SemanticGenerationJobStatus = "queued" | "running" | "succeeded" | "failed";
+
+export interface EvidenceReference {
+  file_path: string;
+  start_line: number | null;
+  end_line: number | null;
+  symbol: string | null;
+}
+
+export interface SemanticExplanationClaim {
+  id: string;
+  category: ClaimCategory;
+  text: string;
+  evidence_classification: EvidenceClassification;
+  evidence_references: EvidenceReference[];
+  /** Present only when Phase 3B's verification layers downgraded
+   * evidence_classification from this original, model-emitted value. */
+  llm_evidence_classification: EvidenceClassification | null;
+  verification_status: VerificationStatus;
+  verification_notes: string[];
+}
+
+export interface SemanticExplanation {
+  id: string;
+  target_node_id: string;
+  repository_id: string;
+  analysis_job_id: string;
+  commit_sha: string;
+  claims: SemanticExplanationClaim[];
+  provider: string;
+  model: string;
+  validation_status: SemanticValidationStatus;
+  validation_errors: string[];
+  is_current: boolean;
+  generated_at: string;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  estimated_cost_usd: number | null;
+}
+
+export interface SemanticGenerationJob {
+  id: string;
+  target_node_id: string;
+  repository_id: string;
+  analysis_job_id: string;
+  requested_commit_sha: string;
+  status: SemanticGenerationJobStatus;
+  resulting_explanation_id: string | null;
+  error_code: string | null;
+  error_message: string | null;
+  requested_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export const TERMINAL_SEMANTIC_JOB_STATUSES: readonly SemanticGenerationJobStatus[] = [
+  "succeeded",
+  "failed",
+];
+
+export function isTerminalSemanticJobStatus(status: SemanticGenerationJobStatus): boolean {
+  return TERMINAL_SEMANTIC_JOB_STATUSES.includes(status);
+}
+
 export interface ApiErrorBody {
   error: {
     code: string;

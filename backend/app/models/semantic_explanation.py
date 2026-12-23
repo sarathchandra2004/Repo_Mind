@@ -6,7 +6,12 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
-from app.models.enums import ClaimCategory, EvidenceClassification, SemanticValidationStatus
+from app.models.enums import (
+    ClaimCategory,
+    EvidenceClassification,
+    SemanticValidationStatus,
+    VerificationStatus,
+)
 
 
 def _values_callable(enum_cls):
@@ -129,6 +134,52 @@ class SemanticExplanationClaim(Base):
     instruction; evidence_classification stays a first-class, indexed
     column precisely so it remains a WHERE clause, not just data buried
     in this JSON.
+    """
+
+    llm_evidence_classification: Mapped[EvidenceClassification | None] = mapped_column(
+        Enum(
+            EvidenceClassification,
+            name="evidence_classification",
+            native_enum=True,
+            values_callable=_values_callable,
+            create_type=False,
+        ),
+        nullable=True,
+    )
+    """The classification exactly as the model emitted it, preserved only
+    when Phase 3B's verification layers (app/services/semantic/
+    deterministic_checks.py, claim_verification.py) downgrade
+    `evidence_classification` from it. NULL means the final value is
+    unchanged from what the model originally produced — never upgraded,
+    only held or downgraded (see generation.py's merge step).
+    """
+
+    verification_status: Mapped[VerificationStatus] = mapped_column(
+        Enum(
+            VerificationStatus,
+            name="verification_status",
+            native_enum=True,
+            values_callable=_values_callable,
+        ),
+        nullable=False,
+        default=VerificationStatus.UNVERIFIED,
+        server_default=VerificationStatus.UNVERIFIED.value,
+        index=True,
+    )
+    """Outcome of Phase 3B's Layer 2 (deterministic fact-check) + Layer 3
+    (LLM evidence review) passes, merged: AUTO_VALIDATED (passed both
+    applicable checks), CONTRADICTED (either layer actively refuted it),
+    or UNVERIFIED (no applicable deterministic rule and Layer 3 did not
+    run or did not reach this claim — never means "passed", only "not
+    checked"). STALE is reserved, unused by this phase. Only ever set for
+    claims belonging to a VALID (Layer-1-passing) draft; claims rejected
+    at Layer 1 keep the UNVERIFIED default.
+    """
+
+    verification_notes: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False, default=list)
+    """Human-readable reasons from Layers 2/3, mirroring
+    SemanticExplanation.validation_errors's pattern. Empty when
+    verification_status is UNVERIFIED.
     """
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

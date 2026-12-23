@@ -106,6 +106,11 @@ class ClaimCategory(str, enum.Enum):
     """What aspect of a node a single explanation claim addresses. Each
     claim carries its own EvidenceClassification; this enum only says
     which field of the explanation the claim belongs to.
+
+    CONDITION/ALGORITHM/ERROR_HANDLING/RELATIONSHIP were added in Phase 3B
+    for function-level explanations (docs/DEVELOPMENT_PLAN.md Phase 3B
+    categories E/F/H/J) — Phase 3A's node-generic categories below did not
+    distinguish these aspects.
     """
 
     PURPOSE = "purpose"
@@ -116,3 +121,21 @@ class ClaimCategory(str, enum.Enum):
     SIDE_EFFECT = "side_effect"
     EDGE_CASE = "edge_case"
     IMPLEMENTATION_LOGIC = "implementation_logic"
+    CONDITION = "condition"
+    ALGORITHM = "algorithm"
+    ERROR_HANDLING = "error_handling"
+    RELATIONSHIP = "relationship"
+
+
+class SemanticGenerationJobStatus(str, enum.Enum):
+    """Lifecycle of a Phase 3B background job that generates (or
+    regenerates) one function/method's semantic explanation. Deliberately
+    separate from AnalysisJobStatus — a semantic generation job targets one
+    Node, not a whole repository ingestion run, and reuses the same
+    claim/poll worker pattern (app/worker/runner.py) independently.
+    """
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as apiClient from "../api/client";
@@ -9,6 +9,8 @@ import type {
   NodeSummary,
   PaginatedNodes,
   PaginatedStructuralFacts,
+  SemanticExplanation,
+  SemanticGenerationJob,
   StructuralFactSummary,
 } from "../types";
 import { SourceStructureExplorer } from "./SourceStructureExplorer";
@@ -87,6 +89,45 @@ function availableSummary(overrides: Partial<AnalysisSummary> = {}): AnalysisSum
     edge_counts_by_resolution_status: {},
     structural_fact_count: 0,
     files_with_parse_errors: 0,
+    ...overrides,
+  };
+}
+
+function semanticJob(overrides: Partial<SemanticGenerationJob> = {}): SemanticGenerationJob {
+  return {
+    id: "job-explain-1",
+    target_node_id: "fn-1",
+    repository_id: REPOSITORY_ID,
+    analysis_job_id: "33333333-3333-3333-3333-333333333333",
+    requested_commit_sha: "a".repeat(40),
+    status: "queued",
+    resulting_explanation_id: null,
+    error_code: null,
+    error_message: null,
+    requested_at: "2026-01-01T00:00:00Z",
+    started_at: null,
+    completed_at: null,
+    ...overrides,
+  };
+}
+
+function semanticExplanation(overrides: Partial<SemanticExplanation> = {}): SemanticExplanation {
+  return {
+    id: "explanation-1",
+    target_node_id: "fn-1",
+    repository_id: REPOSITORY_ID,
+    analysis_job_id: "33333333-3333-3333-3333-333333333333",
+    commit_sha: "a".repeat(40),
+    claims: [],
+    provider: "mock",
+    model: "mock-model",
+    validation_status: "valid",
+    validation_errors: [],
+    is_current: true,
+    generated_at: "2026-01-01T00:01:00Z",
+    input_tokens: null,
+    output_tokens: null,
+    estimated_cost_usd: null,
     ...overrides,
   };
 }
@@ -371,5 +412,187 @@ describe("SourceStructureExplorer", () => {
 
     fireEvent.click(screen.getByText("Close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows an Explain Function button for function/method nodes but not other types", async () => {
+    const classNode = node({ id: "class-1", type: "class", name: "Widget" });
+    vi.spyOn(apiClient, "getAnalysisSummary").mockResolvedValue(availableSummary());
+    vi.spyOn(apiClient, "listNodes").mockResolvedValue(paginatedNodes([classNode]));
+    vi.spyOn(apiClient, "getNode").mockResolvedValue(detail({ id: "class-1", type: "class", name: "Widget" }));
+    vi.spyOn(apiClient, "listStructuralFacts").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 200,
+      offset: 0,
+      analysis_available: true,
+    });
+
+    render(<SourceStructureExplorer repositoryId={REPOSITORY_ID} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("Widget"));
+    await screen.findByText("class Widget");
+    expect(screen.queryByText("Explain Function")).not.toBeInTheDocument();
+  });
+
+  it("requests an explanation and renders its claims when the job succeeds immediately", async () => {
+    const functionNode = node({ id: "fn-1", type: "function", name: "add" });
+    vi.spyOn(apiClient, "getAnalysisSummary").mockResolvedValue(availableSummary());
+    vi.spyOn(apiClient, "listNodes").mockResolvedValue(paginatedNodes([functionNode]));
+    vi.spyOn(apiClient, "getNode").mockResolvedValue(detail({ id: "fn-1", type: "function", name: "add" }));
+    vi.spyOn(apiClient, "listStructuralFacts").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 200,
+      offset: 0,
+      analysis_available: true,
+    });
+    vi.spyOn(apiClient, "requestExplanation").mockResolvedValue(semanticJob({ status: "succeeded" }));
+    vi.spyOn(apiClient, "getCurrentExplanation").mockResolvedValue(
+      semanticExplanation({
+        claims: [
+          {
+            id: "claim-1",
+            category: "purpose",
+            text: "Adds two numbers together.",
+            evidence_classification: "inferred",
+            evidence_references: [{ file_path: "app.py", start_line: 1, end_line: 2, symbol: "add" }],
+            llm_evidence_classification: "confirmed_by_code",
+            verification_status: "contradicted",
+            verification_notes: ["docstring does not match"],
+          },
+        ],
+      }),
+    );
+
+    render(<SourceStructureExplorer repositoryId={REPOSITORY_ID} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("add"));
+    fireEvent.click(await screen.findByText("Explain Function"));
+
+    expect(await screen.findByText("Adds two numbers together.")).toBeInTheDocument();
+    expect(screen.getByText("Purpose")).toBeInTheDocument();
+    expect(screen.getByText("Inferred")).toBeInTheDocument();
+    expect(screen.getByText("Contradicted")).toBeInTheDocument();
+    expect(screen.getByText('Downgraded from "Confirmed by code" after verification.')).toBeInTheDocument();
+    expect(screen.getByText("docstring does not match")).toBeInTheDocument();
+    expect(screen.getByText("app.py:1")).toBeInTheDocument();
+  });
+
+  it("polls a running job until it reaches a terminal status, then loads the explanation", async () => {
+    const functionNode = node({ id: "fn-1", type: "function", name: "add" });
+    vi.spyOn(apiClient, "getAnalysisSummary").mockResolvedValue(availableSummary());
+    vi.spyOn(apiClient, "listNodes").mockResolvedValue(paginatedNodes([functionNode]));
+    vi.spyOn(apiClient, "getNode").mockResolvedValue(detail({ id: "fn-1", type: "function", name: "add" }));
+    vi.spyOn(apiClient, "listStructuralFacts").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 200,
+      offset: 0,
+      analysis_available: true,
+    });
+    vi.spyOn(apiClient, "requestExplanation").mockResolvedValue(semanticJob({ status: "running" }));
+    vi.spyOn(apiClient, "getExplanationJob").mockResolvedValue(semanticJob({ status: "succeeded" }));
+    vi.spyOn(apiClient, "getCurrentExplanation").mockResolvedValue(semanticExplanation());
+
+    render(<SourceStructureExplorer repositoryId={REPOSITORY_ID} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("add"));
+    fireEvent.click(await screen.findByText("Explain Function"));
+
+    expect(await screen.findByText("Generating explanation (running)…")).toBeInTheDocument();
+
+    // The panel polls on a 1.5s setTimeout — real timers, waited out directly.
+    await waitFor(() => expect(apiClient.getExplanationJob).toHaveBeenCalledWith("fn-1", "job-explain-1"), {
+      timeout: 4000,
+    });
+    await waitFor(() => expect(apiClient.getCurrentExplanation).toHaveBeenCalled(), { timeout: 4000 });
+  }, 10000);
+
+  it("shows a result-could-not-be-loaded error when a succeeded job's explanation can't be retrieved (regression: backend falsely reporting success)", async () => {
+    // Reproduces the reported UAT bug's frontend-visible symptom in
+    // isolation: with a correctly-fixed backend this combination
+    // (job status "succeeded" + a 404 on the explanation) should never
+    // actually occur, but the frontend must still degrade gracefully
+    // rather than crash if it ever does.
+    const functionNode = node({ id: "fn-1", type: "function", name: "add" });
+    vi.spyOn(apiClient, "getAnalysisSummary").mockResolvedValue(availableSummary());
+    vi.spyOn(apiClient, "listNodes").mockResolvedValue(paginatedNodes([functionNode]));
+    vi.spyOn(apiClient, "getNode").mockResolvedValue(detail({ id: "fn-1", type: "function", name: "add" }));
+    vi.spyOn(apiClient, "listStructuralFacts").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 200,
+      offset: 0,
+      analysis_available: true,
+    });
+    vi.spyOn(apiClient, "requestExplanation").mockResolvedValue(semanticJob({ status: "running" }));
+    vi.spyOn(apiClient, "getExplanationJob").mockResolvedValue(semanticJob({ status: "succeeded" }));
+    vi.spyOn(apiClient, "getCurrentExplanation").mockRejectedValue(new Error("404 not found"));
+
+    render(<SourceStructureExplorer repositoryId={REPOSITORY_ID} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("add"));
+    fireEvent.click(await screen.findByText("Explain Function"));
+
+    expect(
+      await screen.findByText("The explanation job succeeded, but its result could not be loaded.", undefined, {
+        timeout: 4000,
+      }),
+    ).toBeInTheDocument();
+  }, 10000);
+
+  it("shows the job's error when explanation generation fails", async () => {
+    const functionNode = node({ id: "fn-1", type: "function", name: "add" });
+    vi.spyOn(apiClient, "getAnalysisSummary").mockResolvedValue(availableSummary());
+    vi.spyOn(apiClient, "listNodes").mockResolvedValue(paginatedNodes([functionNode]));
+    vi.spyOn(apiClient, "getNode").mockResolvedValue(detail({ id: "fn-1", type: "function", name: "add" }));
+    vi.spyOn(apiClient, "listStructuralFacts").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 200,
+      offset: 0,
+      analysis_available: true,
+    });
+    vi.spyOn(apiClient, "requestExplanation").mockResolvedValue(
+      semanticJob({
+        status: "failed",
+        error_code: "source_snapshot_unavailable",
+        error_message: "Could not retrieve the exact source snapshot for this commit.",
+      }),
+    );
+
+    render(<SourceStructureExplorer repositoryId={REPOSITORY_ID} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("add"));
+    fireEvent.click(await screen.findByText("Explain Function"));
+
+    expect(
+      await screen.findByText("Explanation generation failed (source_snapshot_unavailable)"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Could not retrieve the exact source snapshot for this commit."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a fallback error message when requesting an explanation fails outright", async () => {
+    const functionNode = node({ id: "fn-1", type: "function", name: "add" });
+    vi.spyOn(apiClient, "getAnalysisSummary").mockResolvedValue(availableSummary());
+    vi.spyOn(apiClient, "listNodes").mockResolvedValue(paginatedNodes([functionNode]));
+    vi.spyOn(apiClient, "getNode").mockResolvedValue(detail({ id: "fn-1", type: "function", name: "add" }));
+    vi.spyOn(apiClient, "listStructuralFacts").mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 200,
+      offset: 0,
+      analysis_available: true,
+    });
+    vi.spyOn(apiClient, "requestExplanation").mockRejectedValue(new Error("network error"));
+
+    render(<SourceStructureExplorer repositoryId={REPOSITORY_ID} onClose={vi.fn()} />);
+
+    fireEvent.click(await screen.findByText("add"));
+    fireEvent.click(await screen.findByText("Explain Function"));
+
+    expect(await screen.findByText("Could not request an explanation for this function.")).toBeInTheDocument();
   });
 });

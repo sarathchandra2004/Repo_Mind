@@ -6,6 +6,7 @@ from app.models.enums import (
     EvidenceClassification,
     NodeType,
     ResolutionStatus,
+    SemanticGenerationJobStatus,
     SemanticValidationStatus,
     StructuralFactType,
     VerificationStatus,
@@ -13,6 +14,7 @@ from app.models.enums import (
 from app.models.node import Node
 from app.models.repository import Repository
 from app.models.semantic_explanation import SemanticExplanation, SemanticExplanationClaim
+from app.models.semantic_generation_job import SemanticGenerationJob
 from app.models.structural_fact import StructuralFact
 
 __all__ = [
@@ -24,6 +26,7 @@ __all__ = [
     "StructuralFact",
     "SemanticExplanation",
     "SemanticExplanationClaim",
+    "SemanticGenerationJob",
     "NodeType",
     "EdgeType",
     "EvidenceClassification",
@@ -32,4 +35,5 @@ __all__ = [
     "StructuralFactType",
     "SemanticValidationStatus",
     "ClaimCategory",
+    "SemanticGenerationJobStatus",
 ]

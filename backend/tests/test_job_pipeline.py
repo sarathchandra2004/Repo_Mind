@@ -8,8 +8,10 @@ these tests focus purely on state-transition correctness.
 from datetime import datetime, timedelta, timezone
 
 from app.core.errors import RepositoryTooLargeError
-from app.models import AnalysisJob, AnalysisJobStatus, Repository
+from app.models import AnalysisJob, AnalysisJobStatus, Node, NodeType, Repository
+from app.models.enums import SemanticGenerationJobStatus
 from app.services import git_clone, github, ingestion
+from app.services.semantic import jobs as semantic_jobs
 from app.worker import runner
 
 
@@ -220,3 +222,60 @@ def test_reap_abandoned_jobs_leaves_recent_claims_alone(db_session, settings):
     assert reaped == 0
     db_session.refresh(job)
     assert job.status == AnalysisJobStatus.INGESTING
+
+
+def test_run_once_claims_and_processes_both_an_analysis_job_and_a_semantic_job(
+    db_session, settings, tmp_workspace_root, monkeypatch
+):
+    """Plan section H: run_once() must attempt both queues in a single
+    call, not early-return after handling the AnalysisJob queue alone.
+
+    run_once() opens its own SessionLocal() session rather than taking one
+    as an argument, so it is redirected onto this test's own db_session
+    (whose close() is neutered so the fixture's own teardown still gets to
+    run it, and whose outer transaction run_once's commits land in).
+    """
+    repository_for_ingestion = _make_repository(db_session, "octocat/both-queues-ingestion")
+    analysis_job = AnalysisJob(repository_id=repository_for_ingestion.id, status=AnalysisJobStatus.QUEUED)
+    db_session.add(analysis_job)
+
+    repository_for_semantic = _make_repository(db_session, "octocat/both-queues-semantic")
+    owning_job = AnalysisJob(
+        repository_id=repository_for_semantic.id, status=AnalysisJobStatus.ANALYZING_STRUCTURE, commit_sha="c" * 40
+    )
+    db_session.add(owning_job)
+    db_session.flush()
+    node = Node(
+        analysis_job_id=owning_job.id,
+        repository_id=repository_for_semantic.id,
+        type=NodeType.FUNCTION,
+        name="add",
+        metadata_={"qualified_name": "add", "relative_path": "app.py", "start_line": 1, "end_line": 2},
+    )
+    db_session.add(node)
+    db_session.flush()
+    generation_job = semantic_jobs.enqueue_generation_job(
+        db_session, node=node, job=owning_job, repository=repository_for_semantic
+    )
+    db_session.commit()
+
+    ingestion_calls = []
+    semantic_calls = []
+    monkeypatch.setattr(
+        runner.ingestion, "process_ingestion_job", lambda *a, **k: ingestion_calls.append(a[1].id)
+    )
+    monkeypatch.setattr(
+        runner.semantic_jobs, "process_semantic_job", lambda *a, **k: semantic_calls.append(a[1].id)
+    )
+    monkeypatch.setattr(runner, "SessionLocal", lambda: db_session)
+    monkeypatch.setattr(db_session, "close", lambda: None)
+
+    processed = runner.run_once(settings)
+
+    assert processed is True
+    assert ingestion_calls == [analysis_job.id]
+    assert semantic_calls == [generation_job.id]
+    db_session.refresh(analysis_job)
+    db_session.refresh(generation_job)
+    assert analysis_job.status == AnalysisJobStatus.INGESTING
+    assert generation_job.status == SemanticGenerationJobStatus.RUNNING

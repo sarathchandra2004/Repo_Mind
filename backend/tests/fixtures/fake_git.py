@@ -18,6 +18,32 @@ if "rev-parse" in args:
     print("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")
     sys.exit(0)
 
+# app/services/git_clone.py::fetch_exact_commit's command sequence (init ->
+# remote add -> fetch -> checkout FETCH_HEAD), used by
+# tests/test_git_clone.py's fetch_exact_commit scenarios. fetch is where the
+# fake "receives" the requested commit; it fails for a sha containing
+# "unreachable" (simulating a force-pushed-over/deleted commit) and
+# otherwise writes a known file so checkout has something to "check out".
+if "init" in args:
+    sys.exit(0)
+
+if "remote" in args:
+    sys.exit(0)
+
+if "fetch" in args:
+    destination = pathlib.Path(args[args.index("-C") + 1])
+    requested_sha = args[-1]
+    if "unreachable" in requested_sha:
+        sys.stderr.write("simulated: couldn't find remote ref\n")
+        sys.exit(128)
+    (destination / "_fetched.marker").write_text(requested_sha)
+    sys.exit(0)
+
+if "checkout" in args:
+    destination = pathlib.Path(args[args.index("-C") + 1])
+    (destination / "app.py").write_text("def add(a, b):\n    return a + b\n")
+    sys.exit(0)
+
 if "clone" not in args:
     sys.exit(1)
 

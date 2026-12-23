@@ -24,9 +24,17 @@ from __future__ import annotations
 from datetime import datetime
 from uuid import UUID
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from app.models.enums import ClaimCategory, EvidenceClassification, SemanticValidationStatus
+from app.models.enums import (
+    ClaimCategory,
+    EvidenceClassification,
+    SemanticGenerationJobStatus,
+    SemanticValidationStatus,
+    VerificationStatus,
+)
 
 
 class EvidenceReference(BaseModel):
@@ -82,6 +90,35 @@ class SemanticExplanationClaim(BaseModel):
     evidence_classification: EvidenceClassification
     evidence_references: list[EvidenceReference]
 
+    llm_evidence_classification: EvidenceClassification | None = None
+    """The classification exactly as the model emitted it, present only
+    when Phase 3B's verification layers downgraded `evidence_classification`
+    from it — see app/models/semantic_explanation.py's matching column.
+    """
+    verification_status: VerificationStatus = VerificationStatus.UNVERIFIED
+    verification_notes: list[str] = Field(default_factory=list)
+
+
+class ClaimVerificationItem(BaseModel):
+    """One claim's outcome from Phase 3B's Layer 3 (bounded, LLM-based
+    skeptical evidence review) — a best-effort check, not proof. The model
+    is asked to actively try to refute each claim against the same
+    bounded function context used to generate it.
+    """
+
+    claim_index: int = Field(ge=0)
+    """Index into the SemanticExplanationDraft.claims list this verdict applies to."""
+    verdict: Literal["supported", "unsupported", "contradicted"]
+    notes: str = Field(default="", max_length=1000)
+
+
+class ClaimVerificationResult(BaseModel):
+    """The structured-output schema requested from the LLM for Layer 3,
+    covering every claim in one explanation in a single call.
+    """
+
+    verifications: list[ClaimVerificationItem] = Field(min_length=1)
+
 
 class SemanticExplanation(BaseModel):
     """Persisted/API-facing shape of one generation attempt for one node."""
@@ -106,3 +143,31 @@ class SemanticExplanation(BaseModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     estimated_cost_usd: float | None = None
+
+
+class SemanticGenerationJob(BaseModel):
+    """Persisted/API-facing shape of one Phase 3B background generation
+    request (app/models/semantic_generation_job.py).
+    """
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    target_node_id: UUID
+    repository_id: UUID
+    analysis_job_id: UUID
+    requested_commit_sha: str
+    status: SemanticGenerationJobStatus
+    resulting_explanation_id: UUID | None = None
+    error_code: str | None = None
+    error_message: str | None = None
+    requested_at: datetime
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class PaginatedSemanticExplanations(BaseModel):
+    items: list[SemanticExplanation]
+    total: int
+    limit: int
+    offset: int

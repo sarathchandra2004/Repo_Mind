@@ -10,6 +10,7 @@ Callers (tests today; a future CLI/API in Phase 3B+) invoke
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from sqlalchemy import update
@@ -18,20 +19,101 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.logging import get_logger, log_extra
 from app.models.analysis_job import AnalysisJob
-from app.models.enums import SemanticValidationStatus
+from app.models.enums import EvidenceClassification, SemanticValidationStatus, VerificationStatus
 from app.models.node import Node
 from app.models.repository import Repository
 from app.models.semantic_explanation import SemanticExplanation, SemanticExplanationClaim
-from app.schemas.semantic import ExplanationClaimDraft, SemanticExplanationDraft
+from app.schemas.semantic import ClaimVerificationResult, ExplanationClaimDraft, SemanticExplanationDraft
 from app.services.llm.base import LLMProvider
 from app.services.llm.errors import LLMError, LLMStructuredOutputError
 from app.services.llm.pricing import estimate_cost_usd
 from app.services.llm.structured import generate_structured
 from app.services.llm.types import LLMUsage
-from app.services.semantic import prompt as prompt_builder
+from app.services.semantic import claim_verification, prompt as prompt_builder
+from app.services.semantic.citation import citable_symbols
+from app.services.semantic.deterministic_checks import ClaimCheckOutcome, run_deterministic_checks
+from app.services.semantic.function_context import FunctionContext
 from app.services.semantic.validation import build_snapshot_index, validate_draft
 
 logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class ClaimVerificationOutcome:
+    """Layer 4's per-claim merge of Layer 2 (deterministic) + Layer 3 (LLM
+    evidence review) outcomes. Never upgrades a claim's classification —
+    only holds it unchanged or downgrades it toward UNKNOWN.
+    """
+
+    final_classification: EvidenceClassification
+    llm_evidence_classification: EvidenceClassification | None
+    """Set only when final_classification differs from what the model
+    originally emitted — i.e. only on downgrade."""
+    verification_status: VerificationStatus
+    verification_notes: list[str]
+
+
+def _downgrade_one_step(classification: EvidenceClassification) -> EvidenceClassification:
+    if classification in (EvidenceClassification.CONFIRMED_BY_CODE, EvidenceClassification.DOCUMENTED):
+        return EvidenceClassification.INFERRED
+    return EvidenceClassification.UNKNOWN
+
+
+def merge_claim_outcomes(
+    claims: list[ExplanationClaimDraft],
+    *,
+    layer2: list[ClaimCheckOutcome],
+    layer3: ClaimVerificationResult | None,
+) -> list[ClaimVerificationOutcome]:
+    layer3_by_index = {item.claim_index: item for item in layer3.verifications} if layer3 is not None else {}
+
+    outcomes: list[ClaimVerificationOutcome] = []
+    for i, claim in enumerate(claims):
+        l2 = layer2[i]
+        l3 = layer3_by_index.get(i)
+
+        contradicted = l2.status == "contradicted" or (l3 is not None and l3.verdict == "contradicted")
+        passed = l2.status == "passed" or (l3 is not None and l3.verdict == "supported")
+
+        notes: list[str] = []
+        if contradicted:
+            notes.extend(l2.notes)
+            if l3 is not None and l3.verdict == "contradicted" and l3.notes:
+                notes.append(f"layer3: {l3.notes}")
+            final_classification = _downgrade_one_step(claim.evidence_classification)
+            llm_evidence_classification = (
+                claim.evidence_classification if final_classification != claim.evidence_classification else None
+            )
+            outcomes.append(
+                ClaimVerificationOutcome(
+                    final_classification=final_classification,
+                    llm_evidence_classification=llm_evidence_classification,
+                    verification_status=VerificationStatus.CONTRADICTED,
+                    verification_notes=notes,
+                )
+            )
+        elif passed:
+            notes.extend(l2.notes)
+            if l3 is not None and l3.verdict == "supported" and l3.notes:
+                notes.append(f"layer3: {l3.notes}")
+            outcomes.append(
+                ClaimVerificationOutcome(
+                    final_classification=claim.evidence_classification,
+                    llm_evidence_classification=None,
+                    verification_status=VerificationStatus.AUTO_VALIDATED,
+                    verification_notes=notes,
+                )
+            )
+        else:
+            outcomes.append(
+                ClaimVerificationOutcome(
+                    final_classification=claim.evidence_classification,
+                    llm_evidence_classification=None,
+                    verification_status=VerificationStatus.UNVERIFIED,
+                    verification_notes=[],
+                )
+            )
+    return outcomes
 
 
 class GenerationError(Exception):
@@ -52,6 +134,7 @@ def generate_explanation(
     provider: LLMProvider,
     settings: Settings,
     commit_sha: str | None = None,
+    function_context: FunctionContext | None = None,
 ) -> SemanticExplanation:
     """Generates (or re-generates) the semantic explanation for `node`.
 
@@ -66,6 +149,15 @@ def generate_explanation(
     same transaction. Rows that fail validation are still persisted (for
     auditability of what was rejected and why) but are never marked
     `is_current`.
+
+    `function_context`, when provided (Phase 3B — see
+    app/services/semantic/function_context.py), both enriches the prompt
+    with real source text and runs Layers 2-4 (deterministic fact-
+    checking, bounded LLM evidence review, and their merge) against the
+    resulting claims once they pass Layer 1 structural validation. When
+    omitted, behavior is unchanged from Phase 3A: no source text in the
+    prompt, no Layer 2/3/4 verification, claims persist at their
+    verification-status default (UNVERIFIED).
     """
     if job.commit_sha is None:
         raise GenerationError(
@@ -92,7 +184,7 @@ def generate_explanation(
             usage=LLMUsage(input_tokens=None, output_tokens=None),
         )
 
-    request = prompt_builder.build_request(node, settings=settings)
+    request = prompt_builder.build_request(node, settings=settings, function_context=function_context)
 
     try:
         draft, response = generate_structured(
@@ -139,7 +231,18 @@ def generate_explanation(
             usage=LLMUsage(input_tokens=None, output_tokens=None),
         )
 
-    index = build_snapshot_index(db, analysis_job_id=job.id, repository_id=repository.id)
+    supplemental_symbols: frozenset[str] = frozenset()
+    if function_context is not None:
+        supplemental_symbols = frozenset(
+            f"{function_context.relative_path}::{symbol}"
+            for symbol in citable_symbols(node, function_context)
+        )
+    index = build_snapshot_index(
+        db,
+        analysis_job_id=job.id,
+        repository_id=repository.id,
+        supplemental_symbols=supplemental_symbols,
+    )
     result = validate_draft(draft, index=index)
 
     if result.reference_errors:
@@ -148,6 +251,14 @@ def generate_explanation(
         validation_status = SemanticValidationStatus.REJECTED_EVIDENCE
     else:
         validation_status = SemanticValidationStatus.VALID
+
+    claim_outcomes: list[ClaimVerificationOutcome] | None = None
+    if validation_status == SemanticValidationStatus.VALID and function_context is not None:
+        layer2 = run_deterministic_checks(draft.claims, context=function_context)
+        layer3 = claim_verification.run_claim_verification(
+            provider, draft.claims, node=node, function_context=function_context, settings=settings
+        )
+        claim_outcomes = merge_claim_outcomes(draft.claims, layer2=layer2, layer3=layer3)
 
     return _persist(
         db,
@@ -161,6 +272,7 @@ def generate_explanation(
         errors=list(result.errors),
         claims=draft.claims,
         usage=response.usage,
+        claim_outcomes=claim_outcomes,
     )
 
 
@@ -177,6 +289,7 @@ def _persist(
     errors: list[str],
     claims: list[ExplanationClaimDraft],
     usage: LLMUsage,
+    claim_outcomes: list[ClaimVerificationOutcome] | None = None,
 ) -> SemanticExplanation:
     is_current = validation_status == SemanticValidationStatus.VALID
 
@@ -205,15 +318,29 @@ def _persist(
         estimated_cost_usd=estimate_cost_usd(model, usage),
         generated_at=datetime.now(timezone.utc),
     )
-    explanation.claims = [
-        SemanticExplanationClaim(
-            category=claim.category,
-            text=claim.text,
-            evidence_classification=claim.evidence_classification,
-            evidence_references=[ref.model_dump(mode="json") for ref in claim.evidence_references],
-        )
-        for claim in claims
-    ]
+    if claim_outcomes is not None:
+        explanation.claims = [
+            SemanticExplanationClaim(
+                category=claim.category,
+                text=claim.text,
+                evidence_classification=outcome.final_classification,
+                evidence_references=[ref.model_dump(mode="json") for ref in claim.evidence_references],
+                llm_evidence_classification=outcome.llm_evidence_classification,
+                verification_status=outcome.verification_status,
+                verification_notes=list(outcome.verification_notes),
+            )
+            for claim, outcome in zip(claims, claim_outcomes)
+        ]
+    else:
+        explanation.claims = [
+            SemanticExplanationClaim(
+                category=claim.category,
+                text=claim.text,
+                evidence_classification=claim.evidence_classification,
+                evidence_references=[ref.model_dump(mode="json") for ref in claim.evidence_references],
+            )
+            for claim in claims
+        ]
 
     db.add(explanation)
     db.flush()

@@ -79,6 +79,34 @@ class CloneFailedError(AppError):
     status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
 
 
+class SourceSnapshotUnavailableError(AppError):
+    """Neither the job's own clone workspace nor a fresh exact-commit
+    fetch could produce the analyzed commit's actual source — raised by
+    app/services/semantic/function_context.py, never satisfied by
+    substituting a different commit's content."""
+
+    code = "source_snapshot_unavailable"
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
+class SemanticGenerationJobNotFoundError(AppError):
+    code = "semantic_generation_job_not_found"
+    status_code = status.HTTP_404_NOT_FOUND
+
+
+class SemanticExplanationNotFoundError(AppError):
+    code = "semantic_explanation_not_found"
+    status_code = status.HTTP_404_NOT_FOUND
+
+
+class UnsupportedNodeTypeError(AppError):
+    """A semantic-explanation request targeted a node that is not a
+    function or method (Phase 3B's explicit scope)."""
+
+    code = "unsupported_node_type"
+    status_code = status.HTTP_422_UNPROCESSABLE_ENTITY
+
+
 def _error_body(code: str, message: str, details: dict[str, Any] | None = None) -> dict:
     return {"error": {"code": code, "message": message, "details": details or {}}}
 

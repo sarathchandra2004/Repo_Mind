@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from app.core.errors import CloneFailedError, CloneTimeoutError, RepositoryTooLargeError
-from app.services.git_clone import clone_repository
+from app.services.git_clone import clone_repository, fetch_exact_commit
 
 FAKE_GIT = str(Path(__file__).parent / "fixtures" / "fake_git.py")
 
@@ -94,4 +94,63 @@ def test_clone_destination_must_not_already_exist(tmp_path):
             max_size_bytes=10 * 1024 * 1024,
             max_files=100,
             poll_interval_seconds=0.05,
+        )
+
+
+def test_fetch_exact_commit_success_checks_out_requested_sha(tmp_path):
+    destination = tmp_path / "exact"
+
+    fetch_exact_commit(
+        "https://fake.invalid/owner/repo.git",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+        destination,
+        git_binary=FAKE_GIT,
+        timeout_seconds=5,
+    )
+
+    assert (destination / "app.py").exists()
+
+
+def test_fetch_exact_commit_raises_when_fetch_cannot_reach_commit(tmp_path):
+    destination = tmp_path / "exact"
+
+    with pytest.raises(CloneFailedError):
+        fetch_exact_commit(
+            "https://fake.invalid/owner/repo.git",
+            "unreachable0000000000000000000000000000",
+            destination,
+            git_binary=FAKE_GIT,
+            timeout_seconds=5,
+        )
+
+
+def test_fetch_exact_commit_raises_on_sha_mismatch_rather_than_substituting(tmp_path):
+    """The fake's rev-parse always reports the same fixed SHA regardless of
+    what was actually fetched/checked out — fetch_exact_commit must detect
+    that mismatch against the requested SHA and raise instead of returning
+    a "close enough" checkout.
+    """
+    destination = tmp_path / "exact"
+
+    with pytest.raises(CloneFailedError):
+        fetch_exact_commit(
+            "https://fake.invalid/owner/repo.git",
+            "1111111111111111111111111111111111111111",
+            destination,
+            git_binary=FAKE_GIT,
+            timeout_seconds=5,
+        )
+
+
+def test_fetch_exact_commit_destination_must_not_already_exist(tmp_path):
+    destination = tmp_path / "exact"
+    destination.mkdir()
+
+    with pytest.raises(FileExistsError):
+        fetch_exact_commit(
+            "https://fake.invalid/owner/repo.git",
+            "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+            destination,
+            git_binary=FAKE_GIT,
+            timeout_seconds=5,
         )

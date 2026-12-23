@@ -1,11 +1,36 @@
 # RepoMind — Development Plan
 
-Status: **Phase 1 is implemented** — see [`README.md`](../README.md) for
-what it covers, how to run it, and its known limitations. Phases 2+
-remain planning stage; no application code exists for them yet. Phases
-are ordered by dependency, each sized to be implementable, testable, and
-reviewable on its own. **Phase 2 requires explicit approval before work
-begins** — it is not yet authorized.
+Status: **Phases 1, 2, and 3 (partial — see below) are implemented** —
+see [`README.md`](../README.md) for what each covers, how to run it, and
+its known limitations. Phases 4+ remain planning stage; no application
+code exists for them yet. Phases are ordered by dependency, each sized to
+be implementable, testable, and reviewable on its own. **Phase 4
+requires explicit approval before work begins** — it is not yet
+authorized.
+
+**Phase 3 was split into two approved, separately-scoped sub-phases as
+it was actually implemented** (this split happened during execution, not
+in this document's original design):
+
+- **Phase 3A** (done, tag `v0.3.0-phase3a`): the semantic-explanation
+  *infrastructure* — provider abstraction, structured-output schemas,
+  evidence classification, structural source-reference validation,
+  persistence. No real function source was read; only `Node.metadata_`
+  signature facts were available to the model.
+- **Phase 3B** (done): real **function-level** semantic understanding —
+  reads actual function source, adds four claim categories
+  (`condition`/`algorithm`/`error_handling`/`relationship`), and adds two
+  further verification layers (deterministic AST-fact checking, then a
+  skeptical LLM evidence review) on top of Phase 3A's structural check.
+  See `docs/PHASE_3B_COMPLETION_REPORT.md` for its honest PASS/CONDITIONAL
+  PASS verdict.
+
+**Neither 3A nor 3B implements the rest of this document's original
+Phase 3 scope** — per-file summaries, structural/semantic clustering into
+subsystems, documentation-based top-down hypotheses, and reconciliation
+into subsystem candidates (the bullet list below) remain unbuilt and
+unapproved. That remaining scope, plus Phases 4 onward, requires its own
+explicit approval before work begins.
 
 Each phase lists: objective, features, backend/frontend tasks, data-model
 changes, required APIs, dependencies, testing strategy, acceptance
@@ -100,6 +125,13 @@ table and structural edge set — fully offline, no LLM.
 - **Complexity:** L.
 
 ## Phase 3 — Semantic Understanding Engine
+
+**Status: partially implemented as Phases 3A + 3B (see note at the top of
+this document).** The function-level explanation piece described below
+is done, with a more rigorous verification design (4 layers, including
+deterministic AST-fact checking and a skeptical LLM review) than
+originally specified here. The per-file/subsystem synthesis piece below
+is **not** implemented and not approved.
 
 **Objective:** Build the bottom-up/top-down synthesis engine described in
 `ARCHITECTURE.md` §5 — the hardest and most important phase.
@@ -413,9 +445,11 @@ required for the product to be useful.
 
 ## Next Implementation Step
 
-Per the session instructions, no application code is to be written without
-explicit approval. The concrete next step, once approved, is **Phase 1**:
-repository/project scaffolding, Docker Compose skeleton, Postgres +
-Alembic migration setup, and the ingestion boundary (URL validation →
-GitHub API metadata check → sandboxed shallow clone → `repositories`/
-`analysis_jobs` rows), with its test suite as described above.
+Per the session instructions, no application code is to be written
+without explicit approval. Phases 1, 2, 3A, and 3B are done (see status
+note at the top of this document). The concrete next step, once
+approved, is either: (a) the remaining original Phase 3 scope — per-file
+summarization, clustering, documentation-based hypotheses, and
+reconciliation into subsystem candidates — or (b) Phase 4 (hierarchical
+knowledge graph construction), depending on which the approver prioritizes.
+Neither has been started.

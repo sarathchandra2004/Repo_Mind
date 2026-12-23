@@ -13,6 +13,8 @@ import {
   type RepositoryDetail,
   type RepositoryListItem,
   type ResolutionStatus,
+  type SemanticExplanation,
+  type SemanticGenerationJob,
 } from "../types";
 
 const BASE_URL = import.meta.env.VITE_API_BASE_URL ?? "";
@@ -115,4 +117,19 @@ export function listParseErrors(repositoryId: string): Promise<PaginatedNodes> {
 
 export function getAnalysisSummary(repositoryId: string): Promise<AnalysisSummary> {
   return request<AnalysisSummary>(`/api/v1/repositories/${repositoryId}/analysis-summary`);
+}
+
+export function requestExplanation(nodeId: string, force = false): Promise<SemanticGenerationJob> {
+  return request<SemanticGenerationJob>(`/api/v1/nodes/${nodeId}/explanations`, {
+    method: "POST",
+    body: JSON.stringify({ force }),
+  });
+}
+
+export function getExplanationJob(nodeId: string, jobId: string): Promise<SemanticGenerationJob> {
+  return request<SemanticGenerationJob>(`/api/v1/nodes/${nodeId}/explanations/jobs/${jobId}`);
+}
+
+export function getCurrentExplanation(nodeId: string): Promise<SemanticExplanation> {
+  return request<SemanticExplanation>(`/api/v1/nodes/${nodeId}/explanation`);
 }

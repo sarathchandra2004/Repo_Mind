@@ -59,6 +59,30 @@ services:
     ports:
       - "5173:80"
 
+  # Optional bundled local LLM provider (MODE A — see README.md "LLM
+  # provider configuration"). Only starts when explicitly requested:
+  #   docker compose --profile local-llm up -d
+  # api/worker never depend_on this service, so choosing a different
+  # provider (host-based Ollama, remote Ollama, or Claude) never requires
+  # starting it. Not exposed on a host port by default — only reachable
+  # from other containers on the compose network as "ollama:11434".
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    profiles: ["local-llm"]
+    volumes:
+      # Defaults to a relative, repo-local directory so a fresh clone
+      # works with no configuration. Override REPOMIND_OLLAMA_MODELS_DIR
+      # (in .env) to point at a disk with more free space — model weights
+      # are several GB and should not land on a small root filesystem.
+      - ${REPOMIND_OLLAMA_MODELS_DIR:-./ollama-models}:/root/.ollama
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
 volumes:
   db-data:
   workspaces:

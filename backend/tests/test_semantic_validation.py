@@ -151,6 +151,57 @@ def test_validate_draft_does_not_require_evidence_for_inferred_or_unknown_claims
     assert result.ok
 
 
+def test_build_snapshot_index_unions_supplemental_symbols(db_session):
+    repo = _make_repository(db_session, "octocat/supplemental")
+    job = _make_job(db_session, repo)
+    _make_node(db_session, job, repo, qualified_name="add", relative_path="app.py", start_line=1, end_line=3)
+
+    index = build_snapshot_index(
+        db_session,
+        analysis_job_id=job.id,
+        repository_id=repo.id,
+        supplemental_symbols=frozenset({"app.py::number", "app.py::session"}),
+    )
+
+    assert "app.py::add" in index.symbols
+    assert "app.py::number" in index.symbols
+    assert "app.py::session" in index.symbols
+
+
+def test_validate_evidence_reference_accepts_supplemental_symbol(db_session):
+    repo = _make_repository(db_session, "octocat/supplementalref")
+    job = _make_job(db_session, repo)
+    _make_node(db_session, job, repo, qualified_name="add", relative_path="app.py", start_line=1, end_line=3)
+    index = build_snapshot_index(
+        db_session,
+        analysis_job_id=job.id,
+        repository_id=repo.id,
+        supplemental_symbols=frozenset({"app.py::number"}),
+    )
+
+    ref = EvidenceReference(file_path="app.py", symbol="number")
+    assert validate_evidence_reference(ref, index) == []
+
+
+def test_validate_evidence_reference_still_rejects_symbol_outside_supplemental_set(db_session):
+    """Widening the vocabulary to include real given facts (parameters,
+    call targets, ...) must never make a genuinely fabricated symbol pass
+    — only strings actually present in supplemental_symbols are accepted."""
+    repo = _make_repository(db_session, "octocat/stillrejects")
+    job = _make_job(db_session, repo)
+    _make_node(db_session, job, repo, qualified_name="add", relative_path="app.py", start_line=1, end_line=3)
+    index = build_snapshot_index(
+        db_session,
+        analysis_job_id=job.id,
+        repository_id=repo.id,
+        supplemental_symbols=frozenset({"app.py::number"}),
+    )
+
+    ref = EvidenceReference(file_path="app.py", symbol="totally_fabricated_symbol")
+    errors = validate_evidence_reference(ref, index)
+    assert any("was not found" in e for e in errors)
+
+
 def test_validate_draft_mixed_evidence_classifications_validated_independently(db_session):
     repo = _make_repository(db_session, "octocat/mixed")
     job = _make_job(db_session, repo)

@@ -1,11 +1,24 @@
 import { useEffect, useState } from "react";
 
-import { getAnalysisSummary, getNode, listNodes, listStructuralFacts } from "../api/client";
-import type {
-  AnalysisSummary,
-  NodeDetailResponse,
-  NodeSummary,
-  StructuralFactSummary,
+import {
+  getAnalysisSummary,
+  getCurrentExplanation,
+  getExplanationJob,
+  getNode,
+  listNodes,
+  listStructuralFacts,
+  requestExplanation,
+} from "../api/client";
+import {
+  isTerminalSemanticJobStatus,
+  type AnalysisSummary,
+  type EvidenceClassification,
+  type NodeDetailResponse,
+  type NodeSummary,
+  type SemanticExplanation,
+  type SemanticGenerationJob,
+  type StructuralFactSummary,
+  type VerificationStatus,
 } from "../types";
 
 const FILES_LIMIT = 200;
@@ -163,7 +176,9 @@ export function SourceStructureExplorer({ repositoryId, onClose }: Props) {
               {selectedNodeId && !selectedDetail && !detailError && (
                 <p className="text-sm text-slate-500">Loading…</p>
               )}
-              {selectedDetail && <NodeDetailPanel detail={selectedDetail} facts={selectedFacts} />}
+              {selectedDetail && (
+                <NodeDetailPanel key={selectedDetail.id} detail={selectedDetail} facts={selectedFacts} />
+              )}
               {!selectedNodeId && (
                 <p className="text-sm text-slate-500">Select a file or symbol to see its details.</p>
               )}
@@ -358,6 +373,207 @@ function NodeDetailPanel({
                 </li>
               );
             })}
+          </ul>
+        </div>
+      )}
+
+      {(detail.type === "function" || detail.type === "method") && (
+        <ExplainFunctionPanel nodeId={detail.id} />
+      )}
+    </div>
+  );
+}
+
+const EVIDENCE_LABELS: Record<EvidenceClassification, string> = {
+  documented: "Documented",
+  confirmed_by_code: "Confirmed by code",
+  inferred: "Inferred",
+  unknown: "Unknown",
+};
+
+const EVIDENCE_STYLES: Record<EvidenceClassification, string> = {
+  documented: "bg-emerald-100 text-emerald-700",
+  confirmed_by_code: "bg-emerald-100 text-emerald-700",
+  inferred: "bg-amber-100 text-amber-700",
+  unknown: "bg-slate-100 text-slate-600",
+};
+
+const VERIFICATION_LABELS: Record<VerificationStatus, string> = {
+  unverified: "Unverified",
+  auto_validated: "Checked",
+  contradicted: "Contradicted",
+  stale: "Stale",
+};
+
+const VERIFICATION_STYLES: Record<VerificationStatus, string> = {
+  unverified: "bg-slate-100 text-slate-600",
+  auto_validated: "bg-emerald-100 text-emerald-700",
+  contradicted: "bg-red-100 text-red-700",
+  stale: "bg-slate-100 text-slate-500",
+};
+
+const CATEGORY_LABELS: Record<string, string> = {
+  purpose: "Purpose",
+  responsibility: "Responsibility",
+  behavior: "Behavior",
+  input: "Input",
+  output: "Output",
+  side_effect: "Side effect",
+  edge_case: "Edge case",
+  implementation_logic: "Implementation logic",
+  condition: "Condition",
+  algorithm: "Algorithm",
+  error_handling: "Error handling",
+  relationship: "Relationship",
+};
+
+function ExplainFunctionPanel({ nodeId }: { nodeId: string }) {
+  const [job, setJob] = useState<SemanticGenerationJob | null>(null);
+  const [explanation, setExplanation] = useState<SemanticExplanation | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [hasRequested, setHasRequested] = useState(false);
+
+  useEffect(() => {
+    if (!job || isTerminalSemanticJobStatus(job.status)) return;
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const updated = await getExplanationJob(nodeId, job.id);
+        if (cancelled) return;
+        setJob(updated);
+      } catch {
+        if (cancelled) return;
+        setError("Lost contact with the RepoMind API while checking explanation status.");
+      }
+    }, 1500);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [job, nodeId]);
+
+  useEffect(() => {
+    if (job?.status !== "succeeded") return;
+    let cancelled = false;
+
+    async function loadExplanation() {
+      try {
+        const result = await getCurrentExplanation(nodeId);
+        if (cancelled) return;
+        setExplanation(result);
+      } catch {
+        if (cancelled) return;
+        setError("The explanation job succeeded, but its result could not be loaded.");
+      }
+    }
+
+    loadExplanation();
+    return () => {
+      cancelled = true;
+    };
+  }, [job, nodeId]);
+
+  async function handleExplain() {
+    setLoading(true);
+    setError(null);
+    setExplanation(null);
+    setHasRequested(true);
+    try {
+      const newJob = await requestExplanation(nodeId);
+      setJob(newJob);
+      if (newJob.status === "succeeded") {
+        const result = await getCurrentExplanation(nodeId);
+        setExplanation(result);
+      }
+    } catch {
+      setError("Could not request an explanation for this function.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="mt-3 border-t border-slate-200 pt-3">
+      {!hasRequested && (
+        <button
+          type="button"
+          onClick={handleExplain}
+          disabled={loading}
+          className="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+        >
+          {loading ? "Requesting…" : "Explain Function"}
+        </button>
+      )}
+
+      {hasRequested && job && !isTerminalSemanticJobStatus(job.status) && (
+        <p className="text-xs text-slate-500">Generating explanation ({job.status})…</p>
+      )}
+
+      {job?.status === "failed" && (
+        <div className="rounded-md bg-red-50 p-2 text-xs text-red-700">
+          <p className="font-medium">Explanation generation failed{job.error_code ? ` (${job.error_code})` : ""}</p>
+          {job.error_message && <p className="mt-1">{job.error_message}</p>}
+        </div>
+      )}
+
+      {error && <p className="text-xs text-amber-600">{error}</p>}
+
+      {explanation && (
+        <div className="mt-2">
+          <p className="mb-2 text-xs text-slate-400">
+            Generated by {explanation.provider}/{explanation.model} at commit{" "}
+            {explanation.commit_sha.slice(0, 8)}. AI-generated — verify against the source before
+            relying on it.
+          </p>
+          <ul className="flex flex-col gap-2">
+            {explanation.claims.map((claim) => (
+              <li key={claim.id} className="rounded-md border border-slate-200 p-2">
+                <div className="mb-1 flex flex-wrap items-center gap-1">
+                  <span className="text-xs font-semibold text-slate-600">
+                    {CATEGORY_LABELS[claim.category] ?? claim.category}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${EVIDENCE_STYLES[claim.evidence_classification]}`}
+                  >
+                    {EVIDENCE_LABELS[claim.evidence_classification]}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${VERIFICATION_STYLES[claim.verification_status]}`}
+                  >
+                    {VERIFICATION_LABELS[claim.verification_status]}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-700">{claim.text}</p>
+                {claim.llm_evidence_classification && (
+                  <p className="mt-1 text-[10px] text-amber-700">
+                    Downgraded from "{EVIDENCE_LABELS[claim.llm_evidence_classification]}" after
+                    verification.
+                  </p>
+                )}
+                {claim.verification_notes.length > 0 && (
+                  <ul className="mt-1 list-disc pl-4">
+                    {claim.verification_notes.map((note, index) => (
+                      <li key={index} className="text-[10px] text-slate-500">
+                        {note}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {claim.evidence_references.length > 0 && (
+                  <p className="mt-1 text-[10px] text-slate-400">
+                    {claim.evidence_references
+                      .map(
+                        (ref) =>
+                          `${ref.file_path}${ref.start_line ? `:${ref.start_line}` : ""}`,
+                      )
+                      .join(", ")}
+                  </p>
+                )}
+              </li>
+            ))}
           </ul>
         </div>
       )}
